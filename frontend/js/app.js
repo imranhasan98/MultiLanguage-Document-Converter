@@ -102,9 +102,12 @@
   const state = {
     uiLang: localStorage.getItem('lf_ui_lang') || 'en',
     theme: localStorage.getItem('lf_theme') || (window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light'),
+    isServerless: false,
     languages: [],
+    rawFile: null,
     stagedFile: null, // response from /api/inspect
     detected: null,
+    lastBlobUrl: null,
     pollTimer: null,
     elapsedTimer: null,
     jobStartTime: 0,
@@ -249,6 +252,7 @@
     $('inspectingFilename').textContent = file.name;
 
     try {
+      state.rawFile = file;
       const info = await api.inspectFile(file);
       state.stagedFile = info;
       state.detected = info.detected;
@@ -339,6 +343,11 @@
 
   function resetToUpload() {
     stopPolling();
+    if (state.lastBlobUrl) {
+      URL.revokeObjectURL(state.lastBlobUrl);
+      state.lastBlobUrl = null;
+    }
+    state.rawFile = null;
     state.stagedFile = null;
     state.detected = null;
     $('fileInput').value = '';
@@ -372,6 +381,41 @@
     }, 200);
 
     try {
+      if (state.isServerless && state.rawFile) {
+        $('progressStage').textContent = 'Translating & preserving document layout…';
+        $('progressPct').textContent = '…';
+        $('progressFill').style.width = '68%';
+        $('progressMeta').textContent = `${state.rawFile.name} → ${targetPicker.getSelected()?.name || targetPicker.getValue()}`;
+        const res = await api.translateSync({
+          file: state.rawFile,
+          target: targetPicker.getValue(),
+          source: sourcePicker.getValue() || 'auto',
+          preserveLayout: $('preserveLayoutToggle').checked,
+          translateSheetNames: $('translateSheetNamesToggle').checked,
+        });
+        stopPolling(true);
+        state.isTranslating = false;
+        $('progressPanel').classList.add('hidden');
+        if (state.lastBlobUrl) URL.revokeObjectURL(state.lastBlobUrl);
+        state.lastBlobUrl = URL.createObjectURL(res.blob);
+        renderResultCard({
+          output_name: res.outputName,
+          output_size_human: formatBytesHuman(res.blob.size),
+          source_code: sourcePicker.getValue() || 'auto',
+          target_code: targetPicker.getValue(),
+          target_name: res.targetName,
+          ext: state.stagedFile.ext,
+          elapsed_ms: res.elapsedMs,
+          stats: res.stats,
+          warnings: res.stats.warnings || [],
+          download_url: state.lastBlobUrl,
+        });
+        updateStepper(true);
+        updateCTAState();
+        toast('Translation complete! Ready to download.', 'success');
+        return;
+      }
+
       const job = await api.startTranslation({
         fileId: state.stagedFile.file_id,
         target: targetPicker.getValue(),
@@ -535,8 +579,12 @@
 
     try {
       const [h, langData] = await Promise.all([api.health(), api.getLanguages()]);
+      state.isServerless = Boolean(h.serverless);
       $('healthPill').classList.add('online');
-      $('healthText').textContent = `API Ready · v${h.version}`;
+      $('healthText').textContent = state.isServerless ? `Cloud Ready · v${h.version}` : `API Ready · v${h.version}`;
+      if (state.isServerless) {
+        $('historyBtn').classList.add('hidden');
+      }
       state.languages = langData.languages || [];
       sourcePicker.setLanguages(state.languages);
       targetPicker.setLanguages(state.languages);
@@ -552,6 +600,15 @@
     }
 
     refreshHistory();
+  }
+
+  function formatBytesHuman(bytes) {
+    if (!bytes) return '0 B';
+    const units = ['B', 'KB', 'MB', 'GB'];
+    let v = bytes;
+    let i = 0;
+    while (v >= 1024 && i < units.length - 1) { v /= 1024; i += 1; }
+    return i === 0 ? `${v} B` : `${v.toFixed(1)} ${units[i]}`;
   }
 
   function escapeHtml(str) {

@@ -64,6 +64,38 @@ window.LinguaFlowAPI = (() => {
       return _json(res);
     },
 
+    async translateSync({ file, target, source = 'auto', preserveLayout = true, translateSheetNames = false }) {
+      const fd = new FormData();
+      fd.append('file', file);
+      fd.append('target', target);
+      fd.append('source', source || 'auto');
+      fd.append('preserve_layout', String(Boolean(preserveLayout)));
+      fd.append('translate_sheet_names', String(Boolean(translateSheetNames)));
+      const res = await fetch('/api/translate-sync', { method: 'POST', body: fd });
+      if (!res.ok) {
+        let data = {};
+        try {
+          data = await res.json();
+        } catch (_) {
+          data = {};
+        }
+        throw new Error(data.detail || data.error || `Translation failed (${res.status})`);
+      }
+      const blob = await res.blob();
+      const rawName = res.headers.get('X-Output-Name');
+      const outputName = rawName ? decodeURIComponent(rawName) : `translated_${target}`;
+      const rawTargetName = res.headers.get('X-Target-Name');
+      const targetName = rawTargetName ? decodeURIComponent(rawTargetName) : target;
+      const elapsedMs = Number(res.headers.get('X-Elapsed-Ms') || '0');
+      let stats = {};
+      try {
+        stats = JSON.parse(res.headers.get('X-Stats-Json') || '{}');
+      } catch (_) {
+        stats = {};
+      }
+      return { blob, outputName, targetName, elapsedMs, stats };
+    },
+
     async getJob(jobId) {
       const res = await fetch(`/api/jobs/${encodeURIComponent(jobId)}`);
       return _json(res);
